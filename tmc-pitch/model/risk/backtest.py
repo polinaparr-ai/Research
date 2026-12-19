@@ -12,7 +12,14 @@ def feats(m):
     f['cuni']=(L['cu']-L['ni'])-(L['cu']-L['ni']).rolling(60).mean()
     f['al12']=L['al'].diff(12); f['zn12']=L['zn'].diff(12)
     return f
-def pin(y,q,t): e=y-q; return np.mean(np.maximum(t*e,(t-1)*e))
+def pinv(y,q,t): e=y-q; return np.maximum(t*e,(t-1)*e)
+def dm(dl,lag=H-1):
+    # Diebold-Mariano test on loss differences, Newey-West variance (overlapping 12-month targets)
+    dl=np.asarray(dl); n=len(dl); u=dl-dl.mean(); v=u@u/n
+    for k in range(1,lag+1): v+=2*(1-k/(lag+1))*(u[k:]@u[:-k])/n
+    t=dl.mean()/np.sqrt(v/n)
+    from math import erf,sqrt
+    return round(float(t),2),round(float(2*(1-0.5*(1+erf(abs(t)/sqrt(2))))),3)
 out={}
 for m in ['cu','ni']:
     F=feats(m); y=L[m].shift(-H)-L[m]
@@ -29,15 +36,10 @@ for m in ['cu','ni']:
         base={q:float(np.quantile(train['y'],q)) for q in Q}
         res.append((t,D.loc[t,'y'],ml,base))
     r=pd.DataFrame([(t,yv,*[a[q] for q in Q],*[b[q] for q in Q]) for t,yv,a,b in res],columns=['t','y','m05','m50','m95','b05','b50','b95']).set_index('t')
-    s={}
-    for k in ['m','b']:
-        s[k]={'pinball_avg':round(np.mean([pin(r.y,r[f'{k}{int(q*100):02d}'],q) for q in Q]),4),
-              'cover90':round(float(((r.y>=r[f'{k}05'])&(r.y<=r[f'{k}95'])).mean()),3),
-              'dir_hit':round(float((np.sign(r[f'{k}50'])==np.sign(r.y)).mean()),3)}
-    # regime split
-    for per in [('2000','2012'),('2013','2025')]:
-        rr=r.loc[per[0]:per[1]]
-        s[f'{per[0]}-{per[1]}']={k:round(np.mean([pin(rr.y,rr[f'{k}{int(q*100):02d}'],q) for q in Q]),4) for k in ['m','b']}
+    lm=np.mean([pinv(r.y,r[f'm{int(q*100):02d}'],q) for q in Q],axis=0)
+    lb=np.mean([pinv(r.y,r[f'b{int(q*100):02d}'],q) for q in Q],axis=0)
+    s={'m':{'pinball_avg':round(float(lm.mean()),4),'cover90':round(float(((r.y>=r.m05)&(r.y<=r.m95)).mean()),3)},
+       'b':{'pinball_avg':round(float(lb.mean()),4),'cover90':round(float(((r.y>=r.b05)&(r.y<=r.b95)).mean()),3)}}
+    s['dm_t'],s['dm_p']=dm(lm-lb)
     out[m]=s; print(m,json.dumps(s))
-    r.to_csv(f'data/backtest_{m}.csv')
 json.dump(out,open('data/backtest_summary.json','w'),indent=1)
